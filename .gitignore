@@ -27,3 +27,6 @@ Thumbs.db
 
 # Log files
 *.log
+# Generated evaluation and inspection files
+s11.csv
+subject27_patches*.jpg
