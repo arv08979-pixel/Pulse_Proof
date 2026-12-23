@@ -30,6 +30,8 @@ class Config:
     min_patch_px: int = 80
     use_skin_mask: bool = True
     min_skin_frac: float = 0.6     # drop a patch in a frame if less than this fraction is skin-coloured
+    skin_tol: float = 12.0         # a pixel is skin if its Cr/Cb are within this of the person's own skin colour
+    luma_frac: float = 0.65        # ...and at least this fraction as bright as their typical skin (drops dark hair)
     max_frame_motion: float = 0.03       # face-widths moved in ONE frame
     max_brightness_jump: float = 0.05    # frame-to-frame change (a real pulse is only ~0.5%)
     # --- video-level report ---
@@ -85,10 +87,14 @@ def analyze_window(t, rgb, motion, cfg: Config, names):
         sigs.append(sig); specs.append(pw / (pw.sum() + 1e-12))
         snrs.append(snr); peaks.append(f0); used.append(names[p])
 
+    # Diagnostic information when insufficient patches are available (added by Arv)
     if len(sigs) < cfg.min_patches:
+        valid = {names[p]: round(float((~np.isnan(rgb[:, p, :]).any(axis=1)).mean()), 2) for p in range(rgb.shape[1])}
         why = "no skin found" if not sigs else "too few skin patches"
         return Window(float(t[-1]), None, -99.0, 0.0, float("nan"), motion_score, fps, len(sigs),
-                      False, "none", False, [why])
+                      False, "none", False,
+                      [why, f"valid-frame fraction per patch: {valid}", f"need {cfg.min_patches} patches",
+                       f"motion {motion_score:.4f}", f"fps {fps:.1f}"])
 
     keep = sorted(int(i) for i in np.argsort(snrs)[::-1][:cfg.top_k])
     p_avg = np.mean([specs[i] for i in keep], axis=0)    # average spectra: phase differences don't matter

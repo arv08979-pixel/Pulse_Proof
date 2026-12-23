@@ -7,7 +7,7 @@ import numpy as np
 import eval_ubfc
 from pulseproof import Config, analyze_window, report
 from pulseproof.app import Pipeline
-from pulseproof.face import PATCHES, PatchExtractor, patch_mean_rgb
+from pulseproof.face import PATCHES, PatchExtractor, estimate_skin_ref, mean_skin_rgb, patch_mean_rgb, patch_pixels
 
 rng = np.random.default_rng(0)
 cfg = Config()
@@ -98,6 +98,25 @@ check("frame rejection: normal frames pass, brightness step and head jump are re
       (not a) and (not b) and jump and moved)
 
 
+# --- 5b. skin colour is learned per person: skin tones and lighting cast accepted, hair and walls dropped ---------
+SKIN = {"light skin": (150, 170, 225), "medium skin": (110, 130, 180), "dark skin": (60, 85, 120),
+        "bluish light on skin": (153, 139, 170)}                              # BGR
+OTHER = {"black hair": (20, 25, 30), "brown hair": (30, 50, 80), "dark gray hair": (45, 45, 45),
+         "gray wall": (128, 128, 128), "white wall": (230, 230, 230)}
+for sname, sbgr in SKIN.items():
+    scene = np.zeros((100, 400, 3), np.uint8)
+    for k in range(3):                                   # three skin patches ...
+        scene[:, k * 100:(k + 1) * 100] = sbgr
+    for oname, obgr in OTHER.items():
+        scene[:, 300:] = obgr                            # ... and one distractor patch
+        pix = [patch_pixels(scene, 50 + 100 * k, 50, 20, cfg.min_patch_px) for k in range(4)]
+        ref = estimate_skin_ref([p[1] for p in pix])
+        got = [mean_skin_rgb(p[0], p[1], cfg, ref) for p in pix]
+        skin_ok = all(g is not None and np.allclose(g, sbgr[::-1], atol=2) for g in got[:3]) and got[3] is None
+        check(f"learned skin colour: {sname:21s} kept, {oname:14s} dropped", skin_ok)
+fixed_only = patch_mean_rgb(np.full((100, 100, 3), SKIN["bluish light on skin"], np.uint8), 50, 50, 20, cfg)
+check("(the fixed textbook range alone would have dropped the bluish-lit skin)", fixed_only is None)
+
 # --- 6. whole pipeline on synthetic video frames -----------------------------------------------
 def run_fake_video(amp, lose=0.0, hair=(), seconds=14, bpm=72):
     fake = FakeLandmarker(lose=lose)
@@ -131,5 +150,13 @@ rows = eval_ubfc.compare([W(15, 72.0, True), W(16, 90.0, False)], gt_t, gt_hr, 1
 s = eval_ubfc.summarize(rows)
 check("UBFC scoring: errors 2 and 20 BPM -> MAE 11, reliable-only MAE 2",
       abs(s["mae_all"] - 11) < 1e-6 and abs(s["mae_reliable"] - 2) < 1e-6, str(s))
+
+# --- 7b. ground-truth glitches must not move the reference; table() carries the diagnostics -----------
+gt_glitchy = gt_hr.copy(); gt_glitchy[100:112] = 0.0; gt_glitchy[300:306] = 250.0     # oximeter dropouts and spikes
+check("ground truth uses the median: zeros and spikes in the oximeter data are ignored",
+      eval_ubfc.gt_in_window(gt_t, gt_glitchy, 15.0, 10.0) == 70.0)
+tab = eval_ubfc.table(good, np.arange(0, 12, 1 / 30), np.full(360, 72.0), 10.0)
+check("table(): estimate, truth, error and diagnostics per window",
+      len(tab) == 5 and abs(tab[0]["err"]) < 4 and {"snr", "agree", "motion", "kept", "reliable"} <= set(tab[0]), str(tab[0]["err"]))
 
 print("\nall tests passed")

@@ -7,6 +7,7 @@ from __future__ import annotations
 import os
 import time
 from collections import deque
+from dataclasses import replace
 
 import cv2
 import numpy as np
@@ -26,6 +27,11 @@ class Pipeline:
     def feed(self, frame_bgr, t):
         """Process one frame. Returns (patches_for_drawing, new_Window_or_None)."""
         row, mot, patches = self.extractor(frame_bgr, t)
+        return patches, self.feed_row(row, mot, t)
+
+    def feed_row(self, row, mot, t):
+        """Same as feed() but takes the already-extracted colours, so several Pipelines (e.g. one per method)
+        can share one expensive face-finding pass. Returns a new Window or None."""
         self.t.append(t); self.rgb.append(row); self.motion.append(mot)
         while self.t and self.t[0] < t - 2 * self.cfg.window_s:      # keep the buffers bounded
             self.t.popleft(); self.rgb.popleft(); self.motion.popleft()
@@ -33,7 +39,7 @@ class Pipeline:
         if t - self._last >= self.cfg.step_s:
             self._last = t
             win = self.estimate()
-        return patches, win
+        return win
 
     def estimate(self):
         if len(self.t) < 10:
@@ -54,7 +60,7 @@ def draw_overlay(frame, patches, win):
     elif win.reliable:
         txt, col = f"{win.bpm:.0f} BPM  (SNR {win.snr_db:.1f} dB)", (0, 255, 0)
     else:
-        txt, col = "no reliable pulse: " + ", ".join(win.reasons), (0, 165, 255)
+        txt, col = "no reliable pulse: " + ", ".join(win.reasons[:2]), (0, 165, 255)
     cv2.putText(frame, txt, (10, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.7, col, 2)
     if win is not None and win.waveform is not None:               # pulse waveform strip at the bottom
         H, W = frame.shape[:2]
@@ -127,6 +133,30 @@ def run_video(path, cfg: Config, debug_out=None, verbose=True):
             print(f"no analysis windows produced: the video is shorter than ~{0.8 * cfg.window_s:.0f} s "
                   f"(try --window 8) or no face was found.")
     return windows
+
+
+def run_video_methods(path, cfg: Config, methods=("pos", "green")):
+    """Analyse one video with several methods using a single face-finding pass.
+    Returns {method: [Window, ...]}."""
+    cap, fps = open_video(path)
+    extractor = PatchExtractor(cfg)
+    pipes = {m: Pipeline(replace(cfg, method=m), extractor) for m in methods}
+    out, i = {m: [] for m in methods}, 0
+    while True:
+        try:
+            ok, frame = cap.read()
+        except cv2.error:
+            break
+        if not ok:
+            break
+        row, mot, _ = extractor(frame, i / fps)
+        for m, pipe in pipes.items():
+            win = pipe.feed_row(row, mot, i / fps)
+            if win is not None:
+                out[m].append(win)
+        i += 1
+    cap.release()
+    return out
 
 
 def run_webcam(cfg: Config):
